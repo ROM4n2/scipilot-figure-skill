@@ -19,6 +19,10 @@ scipilot-figure-skill :: visual_qa.py
     告警通道，任一报 "missing from font" 即判定成图会出方框/乱码。
   * **文字越界裁切**（WARN）：Text 的 window_extent 超出画布边界。
   * **刻度标签重叠**（WARN）：相邻 tick label 的包围盒水平/垂直相交。
+  * **twinx() 图例穿模**（WARN）：图例挂在底层共享 Axes 上，会被上层
+    ``twinx()`` 曲线直接穿过图例框。
+  * **不透明标注遮挡散点**（WARN）：带不透明背景框（``alpha >= 0.5``）的
+    ``annotate`` / ``text`` 覆盖下方 ``PathCollection`` 散点。
 
 severity 约定与 check_figure.py 保持一致：INFO < WARN < FAIL。
 
@@ -45,8 +49,11 @@ import os
 import sys
 import warnings
 
+from typing import Any
+
 import matplotlib.pyplot as plt
 import matplotlib.text as mtext
+from matplotlib.legend import Legend
 
 
 # Windows GBK 终端下 print 中文会 UnicodeEncodeError。用 reconfigure 而非替换
@@ -131,8 +138,13 @@ def _visible_texts(fig) -> list:
     return out
 
 
-def audit_layout(fig, clip_tol_px: float = 2.0, overlap_tol_px: float = 1.0
-                 ) -> list[tuple[str, str]]:
+def audit_layout(
+    fig,
+    clip_tol_px: float = 2.0,
+    overlap_tol_px: float = 1.0,
+    occlusion_min_points: int = 5,
+    occlusion_inset_px: float = 2.0,
+) -> list[tuple[str, str]]:
     """
     对一张 matplotlib Figure 做版面自检。返回 [(severity, msg), ...]。
 
@@ -140,6 +152,8 @@ def audit_layout(fig, clip_tol_px: float = 2.0, overlap_tol_px: float = 1.0
         1. 缺字乱码（FAIL）—— 中文/特殊符号字体未命中。
         2. 文字越界裁切（WARN）—— 标题/轴标签/标注超出画布。
         3. 刻度标签重叠（WARN）—— x/y 轴相邻刻度包围盒相交。
+        4. twinx() 图例穿模（WARN）—— 图例挂在底层重叠坐标轴上，会被副轴曲线穿透。
+        5. 不透明标注遮挡散点（WARN）—— 不透明 bbox 标注覆盖下方散点簇。
 
     非破坏性：只渲染测量，不修改 fig 内容。
     """
@@ -217,6 +231,167 @@ def audit_layout(fig, clip_tol_px: float = 2.0, overlap_tol_px: float = 1.0
             "y 轴：增大子图高度或减少刻度数。"
         ))
 
+    # ---- 4. twinx() 图例穿模 ----
+    issues.extend(_check_twinx_legends(fig, renderer=renderer))
+
+    # ---- 5. 不透明标注遮挡散点 ----
+    issues.extend(
+        _check_annotation_occlusion(
+            fig,
+            renderer=renderer,
+            min_points=occlusion_min_points,
+            inset_px=occlusion_inset_px,
+        )
+    )
+
+    return issues
+
+
+def _axes_overlap(a: Any, b: Any) -> bool:
+    """判断两个 Axes 的 figure 归一化区域是否实质性重叠。"""
+    try:
+        pa, pb = a.get_position(), b.get_position()
+    except Exception:
+        return False
+    x_ov = min(pa.x1, pb.x1) - max(pa.x0, pb.x0)
+    y_ov = min(pa.y1, pb.y1) - max(pa.y0, pb.y0)
+    return x_ov > 0.05 * min(pa.width, pb.width) and y_ov > 0.05 * min(pa.height, pb.height)
+
+
+def _legend_overlaps_axes(legend: Any, other: Any, renderer: Any) -> bool:
+    """判断图例包围盒是否落入上层 Axes 区域（图外 bbox_to_anchor 图例不触发）。"""
+    if renderer is None:
+        return True
+    try:
+        lbb = legend.get_window_extent(renderer)
+        obb = other.get_window_extent(renderer)
+    except Exception:
+        return True
+    x_ov = min(lbb.x1, obb.x1) - max(lbb.x0, obb.x0)
+    y_ov = min(lbb.y1, obb.y1) - max(lbb.y0, obb.y0)
+    return x_ov > 0.0 and y_ov > 0.0
+
+
+def _check_twinx_legends(fig: Any, renderer: Any = None) -> list[tuple[str, str]]:
+    """
+    检测挂载在底层共享/重叠 Axes（如 ax_left）上的图例。
+
+    Matplotlib 中调用 ``ax_left.legend(...)`` 时，图例属于 ``ax_left``，
+    而 ``ax_right = ax_left.twinx()`` 在其后（或更高 zorder）绘制，导致副轴曲线
+    直接穿过图例框。
+    """
+    issues: list[tuple[str, str]] = []
+    axes_list = list(getattr(fig, "axes", []))
+    if len(axes_list) < 2:
+        return issues
+
+    for idx, ax in enumerate(axes_list):
+        legends = [ch for ch in ax.get_children() if isinstance(ch, Legend) and ch.get_visible()]
+        if not legends:
+            continue
+        ax_z = ax.get_zorder()
+        for j, other in enumerate(axes_list):
+            if j == idx or not _axes_overlap(ax, other):
+                continue
+            other_z = other.get_zorder()
+            if (other_z > ax_z) or (other_z == ax_z and j > idx):
+                if any(_legend_overlaps_axes(leg, other, renderer) for leg in legends):
+                    issues.append((
+                        "WARN",
+                        f"图例挂载在被更高层重叠/twinx 坐标轴覆盖的 Axes 上"
+                        f"（axes[{idx}] zorder={ax_z} 位于 axes[{j}] zorder={other_z} 之下），"
+                        "上层曲线会直接穿透图例框。请将合并后的图例挂载到顶层 twinx 坐标轴"
+                        "（如 ax_right.legend(...)），或使用 fig.legend(..., zorder=...)。",
+                    ))
+                    break
+    return issues
+
+
+def _legend_text_ids(fig: Any) -> set[int]:
+    """收集所有图例文本对象 id（图例本就应浮于数据之上，另由 twinx 规则把关）。"""
+    ids: set[int] = set()
+    for ax in fig.axes:
+        legend = ax.get_legend()
+        if legend is not None:
+            ids.update(id(text) for text in legend.get_texts())
+    for legend in getattr(fig, "legends", []):
+        ids.update(id(text) for text in legend.get_texts())
+    return ids
+
+
+def _opaque_boxed_texts(fig: Any, renderer: Any, skip_ids: set[int]) -> list[tuple[Any, Any]]:
+    """返回带有不透明背景框（alpha >= 0.5）的可见标注及其像素包围盒。"""
+    found: list[tuple[Any, Any]] = []
+    for txt in _visible_texts(fig):
+        if id(txt) in skip_ids:
+            continue
+        patch = txt.get_bbox_patch()
+        if patch is None:
+            continue
+        face = patch.get_facecolor()
+        if len(face) < 4 or float(face[3]) < 0.5:
+            continue
+        try:
+            found.append((txt, patch.get_window_extent(renderer)))
+        except Exception:
+            found.append((txt, txt.get_window_extent(renderer)))
+    return found
+
+
+def _hidden_points(text: Any, bbox: Any, fig: Any, inset: float) -> int:
+    """统计位于不透明标注下方且落入其内缩包围盒内的 PathCollection 散点数。"""
+    hidden = 0
+    for ax in fig.axes:
+        for collection in ax.collections:
+            if not collection.get_visible() or not hasattr(collection, "get_offsets"):
+                continue
+            if collection.get_zorder() >= text.get_zorder():
+                continue
+            offsets = collection.get_offsets()
+            if offsets is None or len(offsets) == 0:
+                continue
+            for point in collection.get_offset_transform().transform(offsets):
+                x, y = float(point[0]), float(point[1])
+                if bbox.x0 + inset <= x <= bbox.x1 - inset and bbox.y0 + inset <= y <= bbox.y1 - inset:
+                    hidden += 1
+    return hidden
+
+
+def _check_annotation_occlusion(
+    fig: Any,
+    renderer: Any = None,
+    *,
+    min_points: int = 5,
+    inset_px: float = 2.0,
+) -> list[tuple[str, str]]:
+    """
+    检测带不透明背景框的 annotate / text 是否大面积遮挡了下方散点。
+
+    排除边界：
+    - 跳过图例文本（由 twinx 规则单独约束）；
+    - 仅检查 alpha >= 0.5 的不透明背景框（半透明/无框标注不会彻底遮死点）；
+    - 仅统计 zorder 严格低于标注的 PathCollection 散点；
+    - 包围盒向内收缩 ``inset_px``，且达到 ``min_points`` 个点才报错，避免单个边缘点误报。
+    """
+    if renderer is None:
+        try:
+            renderer = fig.canvas.get_renderer()
+        except Exception:
+            fig.canvas.draw()
+            renderer = fig.canvas.get_renderer()
+
+    issues: list[tuple[str, str]] = []
+    for text, bbox in _opaque_boxed_texts(fig, renderer, _legend_text_ids(fig)):
+        hidden = _hidden_points(text, bbox, fig, inset_px)
+        if hidden < min_points:
+            continue
+        snippet = text.get_text().strip().replace("\n", " ")[:30]
+        issues.append((
+            "WARN",
+            f"标注 '{snippet}' 的不透明背景框遮挡了 {hidden} 个数据散点。"
+            "请调整标注位置（如修改 xytext 移至空白区域）或降低/去掉背景框透明度，"
+            "避免读者无法恢复被遮盖的数据点。",
+        ))
     return issues
 
 
@@ -285,8 +460,8 @@ def render_preview(fig_or_path, out_png: str = "_preview.png",
 def print_report(issues: list[tuple[str, str]]) -> str:
     """打印 audit_layout 的结果，返回 verdict（PASS/WARN/FAIL）。"""
     if not issues:
-        print("  [PASS] 程序自检未发现缺字 / 裁切 / 刻度重叠。")
-        print("  >>> 仍需 AI 读图复核感知性问题（见 visual_review.md）。")
+        print("  [PASS] 程序自检未发现缺字 / 裁切 / 刻度重叠 / 图例穿模 / 标注遮挡。")
+        print("  >>> 仍需 AI 读图复核其余感知性问题（见 visual_review.md）。")
         return "PASS"
     max_sev = max(SEVERITY[s] for s, _ in issues)
     verdict = {2: "FAIL", 1: "WARN", 0: "INFO"}[max_sev]

@@ -11,8 +11,7 @@ description: >-
  SciencePlots（静态）+ plotly（交互）。中英文双语，中文模式自动配置 Noto Sans
  CJK / Source Han Sans / SimHei 并修复负号方框，支持中文期刊"宋体正文 +
  Times New Roman 数字"混排。默认色盲安全配色 + 冗余编码 + 灰度预览。出图后做
- "视觉自检闭环"：渲染 PNG 预览→程序自检缺字/文字裁切/刻度重叠→AI 读图复核遮盖
- 与子图对齐→回改重渲，直到通过。
+ "视觉自检闭环"：渲染 PNG 预览→程序自检缺字/文字裁切/刻度重叠/twinx图例穿模/不透明标注遮挡→AI 读图复核子图对齐与灰度可分→导出后核验 PDF 字体与 CropBox→回改重渲，直到通过。
  当用户的任务涉及以下任何情况时主动触发：论文配图、科研画图、数据可视化、
  不知道用什么图、怎么展示数据、用什么图好、期刊投稿图、figure、出版级图表、
  matplotlib、seaborn、plotly、误差棒、显著性标注、色盲安全配色、矢量图导出、
@@ -118,7 +117,7 @@ setup_style(journal='general', lang='zh', serif_for_zh=True)   # 中文宋体混
 2. **形式层**：`references/publication_checklist.md` 形式合规（尺寸、DPI、字号、误差交代）
 3. **视觉层（v2.1 新增）**：出图后**渲染 PNG → 程序自检 → AI 读图复核 → 回改**的闭环：
    - `visual_qa.render_preview(fig, 'figs/_preview.png')` 渲一张预览
-   - `visual_qa.audit_layout(fig)` 程序抓**缺字乱码 / 文字裁切 / 刻度重叠**（确定性问题）
+   - `visual_qa.audit_layout(fig)` 程序抓**缺字乱码 / 文字裁切 / 刻度重叠 / twinx() 图例穿模 / 不透明标注遮挡散点**（确定性问题）
    - **用 `Read` 工具读这张 PNG**，对照 `references/visual_review.md` 的 8 项清单核对
      **图例压数据 / 子图标签对齐 / 配色灰度可分**（程序难判的感知问题）
    - 发现问题 → 按 `visual_review.md` 回改表改 → 重渲 → 再读，直到通过
@@ -234,9 +233,9 @@ export_figure(
 | `profile_data.py` | EDA：列类型 / 样本量 / 分布 / 异常 / 相关 / 初步图型建议 | `profile_data(source, group_cols)` |
 | `setup_style.py` | 期刊预设 + CJK 字体配置 + SciencePlots 包装 | `setup_style(journal, lang, use_sciplots, serif_for_zh)` |
 | `export_figure.py` | 多格式 + 按最终尺寸 + 灰度预览 | `export_figure(fig, basename, formats, dpi, size_inches, grayscale_preview)` |
-| `check_figure.py` | 文件合规自检（格式 / DPI / 字体嵌入） | `check_figure(path, min_dpi, target_inches)` |
+| `check_figure.py` | 文件合规自检（格式 / DPI / 字体嵌入 / PDF CropBox 裁切） | `check_figure(path, min_dpi, target_inches)` |
 | `layout_tools.py` | 子图标签对齐 + constrained/tight 兜底理版 | `add_panel_labels(fig, style)` / `finalize_figure(fig)` |
-| `visual_qa.py` | 渲染 PNG 预览 + 程序自检（缺字 / 裁切 / 刻度重叠） | `render_preview(fig, out)` / `audit_layout(fig)` |
+| `visual_qa.py` | 渲染 PNG 预览 + 程序自检（缺字 / 裁切 / 重叠 / twinx 图例 / 标注遮挡） | `render_preview(fig, out)` / `audit_layout(fig)` |
 
 ## 参考文档
 
@@ -323,6 +322,7 @@ Pillow>=10.0           # check_figure / grayscale preview
 SciencePlots>=2.1      # 可选；装了样式更接近期刊
 pypdf>=4.0             # 可选；check_figure 字体嵌入检查
 kaleido>=0.2.1         # 可选；plotly 导出 PDF/PNG
+PyMuPDF>=1.23          # 可选；check_figure PDF CropBox 裁切检查与已导出 PDF 预览渲染
 ```
 
 可选依赖缺失时本技能仍能跑——会优雅降级并提示。

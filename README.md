@@ -67,7 +67,7 @@ A [Claude Code](https://claude.com/claude-code) / [Codex](https://github.com/ope
         回到对应步骤改图 → 重渲 → 再读，直到通过
 ```
 
-- **程序抓确定性问题**：`visual_qa.audit_layout()` 同时盯 warning + logging 两条通道拦截缺字乱码，并查文字越界裁切、刻度标签重叠。
+- **程序抓确定性问题**：`visual_qa.audit_layout()` 同时盯 warning + logging 两条通道拦截缺字乱码，并查文字越界裁切、刻度标签重叠、`twinx()` 底层图例穿模及不透明标注遮挡散点；`check_figure.py` 额外检测 PDF 字体嵌入与页面 `CropBox` 文本裁切。
 - **AI 读图抓感知性问题**：渲成 PNG 后用多模态读图能力核对图例是否压数据、子图 a/b/c 是否对齐、配色灰度可分——这些程序查不出。
 - **子图标签一行对齐**：`layout_tools.add_panel_labels(fig)` 用统一 figure 坐标让 a/b/c/d 横竖成线，不再手摆易错位。
 - **字体兜底**：`setup_style` 全模式默认修负号方框 + 自动配 CJK 字体，从源头少出乱码。
@@ -246,7 +246,7 @@ plot → render PNG → program audit (glyphs/clipping/overlap) + AI reads image
        go back, fix, re-render, re-read — until clean
 ```
 
-- **Program catches deterministic issues**: `visual_qa.audit_layout()` traps missing-glyph warnings (both warnings and logging channels), text clipped off-canvas, and overlapping tick labels.
+- **Program catches deterministic issues**: `visual_qa.audit_layout()` traps missing-glyph warnings (both warnings and logging channels), text clipped off-canvas, overlapping tick labels, underlying `twinx()` legend occlusion, and opaque annotation boxes covering scatter points; `check_figure.py` also checks PDF font embedding and PDF `CropBox` text clipping.
 - **AI catches perceptual issues**: after rasterizing to PNG, the skill reads the image to check whether the legend covers data, whether panel letters a/b/c line up, and whether colors stay distinct in grayscale.
 - **One-call panel alignment**: `layout_tools.add_panel_labels(fig)` places a/b/c/d in unified figure coordinates so they align both ways.
 - **Font safety net**: `setup_style` fixes the minus-sign box in all modes and auto-configures CJK fonts.
@@ -351,7 +351,7 @@ Pillow>=10.0
 SciencePlots>=2.1   # optional
 pypdf>=4.0          # optional
 kaleido>=0.2.1      # optional
-PyMuPDF>=1.23       # optional; only for visual_qa.render_preview() of saved PDFs
+PyMuPDF>=1.23       # optional; PDF CropBox clipping check & visual_qa.render_preview() of saved PDFs
 ```
 
 Python 3.9+ recommended.

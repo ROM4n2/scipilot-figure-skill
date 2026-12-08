@@ -4,7 +4,7 @@ scipilot-figure-skill :: check_figure.py
 Pre-submission figure compliance audit.
 
 逐文件检查：格式（矢量 vs 位图 vs 不允许的 JPEG）、像素尺寸/DPI、
-矢量 PDF 的字体嵌入类型（必须 TrueType/Type 42），输出问题清单。
+矢量 PDF 的字体嵌入类型（必须 TrueType/Type 42）与页面 CropBox 文本裁切，输出问题清单。
 非破坏性——只读、不修改原图。
 
 Usage
@@ -156,6 +156,62 @@ def _check_pdf_fonts(path: str) -> list[tuple[str, str]]:
     return issues
 
 
+def _page_clipped_words(page: Any, page_idx: int, tol_pt: float, clip_rect: Any) -> list[str]:
+    """提取页面中词框超出 CropBox (page.rect) 容差的文字片段。"""
+    crop = page.rect
+    clipped: list[str] = []
+    for word in page.get_text("words", clip=clip_rect):
+        x0, y0, x1, y1, text = word[:5]
+        if (x0 < crop.x0 - tol_pt or y0 < crop.y0 - tol_pt
+                or x1 > crop.x1 + tol_pt or y1 > crop.y1 + tol_pt):
+            clipped.append(f"p{page_idx + 1}:{str(text).strip()[:24]}")
+    return clipped
+
+
+def _check_pdf_cropbox(path: str, tol_pt: float = 2.0) -> list[tuple[str, str]]:
+    """检查 PDF 中是否存在超出页面 CropBox 边界被裁切的文本元素。"""
+    try:
+        import pymupdf
+    except ImportError:
+        try:
+            import fitz as pymupdf  # PyMuPDF 1.23.x 向后兼容
+        except ImportError:
+            return [(
+                "INFO",
+                "PyMuPDF 未安装，跳过 PDF CropBox 文本裁切检查："
+                "pip install pymupdf 后可启用。",
+            )]
+
+    infinite_rect = getattr(pymupdf, "INFINITE_RECT", None)
+    if not callable(infinite_rect):
+        return [(
+            "INFO",
+            "当前 PyMuPDF 版本缺少 INFINITE_RECT 接口，跳过 PDF CropBox 文本裁切检查："
+            "建议升级至 PyMuPDF>=1.23。",
+        )]
+
+    clipped: list[str] = []
+    clip_rect = infinite_rect()
+    try:
+        doc = pymupdf.open(path)
+        try:
+            for page_idx in range(len(doc)):
+                clipped.extend(_page_clipped_words(doc[page_idx], page_idx, tol_pt, clip_rect))
+        finally:
+            doc.close()
+    except Exception as e:
+        return [("WARN", f"PDF 无法解析以检查 CropBox（{os.path.basename(path)}）：{e}")]
+
+    if clipped:
+        sample = list(dict.fromkeys(clipped))[:5]
+        return [(
+            "FAIL",
+            f"PDF 中以下文字超出页面 CropBox 被裁切: {sample}。"
+            "请扩大坐标轴留白/边距，或导出时使用 bbox_inches='tight'。",
+        )]
+    return []
+
+
 def _check_svg(path: str) -> list[tuple[str, str]]:
     """SVG 简检：警告 base64 嵌入的位图（破坏矢量优势）。"""
     issues: list[tuple[str, str]] = []
@@ -194,6 +250,7 @@ def check_figure(path: str, min_dpi: int = 300,
         info["category"] = "vector"
         if ext == "pdf":
             issues.extend(_check_pdf_fonts(path))
+            issues.extend(_check_pdf_cropbox(path))
         elif ext == "svg":
             issues.extend(_check_svg(path))
     elif ext in RASTER_OK_FORMATS or ext in JPEG_FORMATS:
